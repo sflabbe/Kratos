@@ -1,3 +1,5 @@
+import math
+
 import KratosMultiphysics
 import KratosMultiphysics.KratosUnittest as KratosUnittest
 
@@ -427,6 +429,57 @@ class TestExactIntegration(KratosUnittest.TestCase):
 
     def test_quadrilateral_exact_integration_2_delaunator(self):
         self._test_quadrilateral_exact_integration_2(True)
+
+    # Closed form overlap of one TRI3/TRI3 pair and one QUAD4/TRI3 pair
+    _ANALYTICAL_CASES = (
+        ([(12.5, 0.0, 0.0), (2.5, 10.0, 0.0), (12.5, 10.0, 0.0)], "SurfaceCondition3D3N",
+         [(0.0, 0.0, 0.0), (10.0, 0.0, 0.0), (10.0, 10.0, 0.0)], "SurfaceCondition3D3N",
+         "ExactMortarIntegrationUtility3D3N", 225.0 / 16.0),
+        ([(0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (1.0, 2.0, 0.0), (0.0, 1.0, 0.0)], "SurfaceCondition3D4N",
+         [(1.0, -0.2, 0.0), (0.1, 1.9, 0.0), (0.4, 1.3, 0.0)], "SurfaceCondition3D3N",
+         "ExactMortarIntegrationUtility3D4N3N", 709.0 / 21000.0),
+    )
+
+    def _check_all_cyclic_orders(self, case_index):
+        case = self._ANALYTICAL_CASES[case_index]
+        slave_nodes, slave_name, master_nodes, master_name, utility_name, analytical_area = case
+        for slave_shift in range(len(slave_nodes)):
+            for master_shift in range(len(master_nodes)):
+                model_part = KratosMultiphysics.Model().CreateModelPart("Main")
+                model_part.SetBufferSize(3)
+                model_part.AddProperties(KratosMultiphysics.Properties(1))
+                model_part.AddNodalSolutionStepVariable(KratosMultiphysics.NORMAL)
+
+                conditions = []
+                faces = ((1, slave_nodes, slave_name, slave_shift), (10, master_nodes, master_name, master_shift))
+                for first_id, nodes, condition_name, shift in faces:
+                    rotated = [nodes[(i + shift) % len(nodes)] for i in range(len(nodes))]
+                    for i, xyz in enumerate(rotated):
+                        model_part.CreateNewNode(first_id + i, xyz[0], xyz[1], xyz[2])
+                    node_ids = [first_id + i for i in range(len(rotated))]
+                    condition = model_part.CreateNewCondition(
+                        condition_name, first_id, node_ids, model_part.GetProperties()[1])
+                    normal = condition.GetGeometry().UnitNormal()
+                    condition.SetValue(KratosMultiphysics.NORMAL, normal)
+                    for node in condition.GetGeometry():
+                        node.SetSolutionStepValue(KratosMultiphysics.NORMAL, normal)
+                    conditions.append(condition)
+
+                exact_integration = getattr(KratosMultiphysics, utility_name)(2, 1.0e24, 0, 1.0, False)
+                points = KratosMultiphysics.Matrix()
+                self.assertTrue(exact_integration.TestGetExactIntegration(conditions[0], conditions[1], points))
+                values = [points[i, j] for i in range(points.Size1()) for j in range(points.Size2())]
+                self.assertTrue(all(math.isfinite(value) for value in values))
+                weights = math.fsum(points[i, 2] for i in range(points.Size1()))
+                self.assertAlmostEqual(weights / analytical_area, 1.0, delta=1.0e-12)
+                area = exact_integration.TestGetExactAreaIntegration(conditions[0], conditions[1])
+                self.assertAlmostEqual(area / analytical_area, 1.0, delta=1.0e-12)
+
+    def test_triangle_triangle_analytical_overlap(self):
+        self._check_all_cyclic_orders(0)
+
+    def test_quadrilateral_triangle_analytical_overlap(self):
+        self._check_all_cyclic_orders(1)
 
 if __name__ == '__main__':
     KratosUnittest.main()

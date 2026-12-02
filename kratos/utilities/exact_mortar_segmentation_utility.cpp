@@ -12,6 +12,9 @@
 //
 
 // System includes
+#include <algorithm>
+#include <array>
+#include <cmath>
 
 // External includes
 
@@ -1480,6 +1483,48 @@ inline bool ExactMortarIntegrationUtility<TDim, TNumNodes, TBelong, TNumNodesMas
         Point local_point;
         PointListType aux_master_point_list(list_size);
 
+        // The intersection is convex in the auxiliary plane. The inverse isoparametric map does not
+        // keep that convexity, so the order is computed here. Only the indices are stored
+        array_1d<double, 3> normal = ZeroVector(3);
+        std::vector<IndexType> index_vector;
+        if (!mConsiderDelaunator) {
+            rSlaveGeometry.PointLocalCoordinates(local_point, rSlaveGeometry.Center());
+            normal = rSlaveGeometry.UnitNormal(local_point);
+
+            double centroid_x = 0.0;
+            double centroid_y = 0.0;
+            for (IndexType i_point = 0; i_point < list_size; ++i_point) {
+                centroid_x += rPointList[i_point].X();
+                centroid_y += rPointList[i_point].Y();
+            }
+            centroid_x /= static_cast<double>(list_size);
+            centroid_y /= static_cast<double>(list_size);
+
+            // The normal sets the sense of the order and a normal along the plane gives none.
+            // The squared radius and the position break angle ties without a tolerance
+            const double sense = (normal[2] < 0.0) ? -1.0 : 1.0;
+            std::vector<std::array<double, 3>> keys(list_size);
+            bool is_order_available = std::isfinite(normal[2]) && (normal[2] != 0.0);
+            for (IndexType i_point = 0; is_order_available && i_point < list_size; ++i_point) {
+                const double offset_x = rPointList[i_point].X() - centroid_x;
+                const double offset_y = rPointList[i_point].Y() - centroid_y;
+                keys[i_point] = {std::atan2(sense * offset_y, offset_x),
+                                 offset_x * offset_x + offset_y * offset_y,
+                                 static_cast<double>(i_point)};
+                is_order_available = std::isfinite(keys[i_point][0]) && std::isfinite(keys[i_point][1]);
+            }
+
+            if (is_order_available) {
+                std::vector<SizeType> cyclic_order = MortarUtilities::SortIndexes(keys);
+                // The fan keeps the apex, so the sequence starts at the first point
+                const auto first_position = std::find(cyclic_order.begin(), cyclic_order.end(), 0);
+                std::rotate(cyclic_order.begin(), first_position, cyclic_order.end());
+                index_vector.resize(list_size - 1);
+                for (IndexType elem = 1; elem < list_size; ++elem)
+                    index_vector[elem - 1] = cyclic_order[elem] - 1;
+            }
+        }
+
         // We recover this point to the triangle plane and compute the local coordinates
         for (IndexType i_point_list = 0; i_point_list < rPointList.size(); ++i_point_list) {
             rMasterGeometry.PointLocalCoordinates(local_point, rPointList[i_point_list].Coordinates());
@@ -1529,10 +1574,9 @@ inline bool ExactMortarIntegrationUtility<TDim, TNumNodes, TBelong, TNumNodesMas
             // We will check if the triangle is inside the slave geometry, so we will compute an auxiliar shape function
             array_1d<double, 2> auxiliar_slave_center_local_coords, auxiliar_master_center_local_coords;
 
-            // We compute the angles between the nodes
-            rSlaveGeometry.PointLocalCoordinates(local_point, rSlaveGeometry.Center());
-            const array_1d<double, 3>& normal = rSlaveGeometry.UnitNormal(local_point);
-            const std::vector<IndexType> index_vector = ComputeAnglesIndexes(rPointList, normal);
+            // Original ordering, in the slave local coordinates, when the order above is unavailable
+            if (index_vector.empty())
+                index_vector = ComputeAnglesIndexes(rPointList, normal);
 
             // We resize the array of points of the decomposed triangles
             rConditionsPointsSlave.resize((list_size - 2));
